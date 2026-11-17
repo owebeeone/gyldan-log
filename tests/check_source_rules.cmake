@@ -1,0 +1,7 @@
+file(GLOB_RECURSE headers "${SOURCE_ROOT}/include/*.h")
+foreach(header IN LISTS headers)
+    file(READ "${header}" source)
+    if(source MATCHES "(^|\n)[ \t]*#[ \t]*(if|ifdef|ifndef)([ \t\r\n]|$)")
+        message(FATAL_ERROR "preprocessor conditional in ${header}")
+    endif()
+endforeach()

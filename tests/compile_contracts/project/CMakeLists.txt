@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.25)
+project(log-contract LANGUAGES CXX)
+set(GYLDAN_LOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GYLDAN_LOG_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(${LOG_SOURCE_DIR} log)
+add_executable(contract ${FIXTURE_DIR}/${CONTRACT_CASE}.cpp)
+target_link_libraries(contract PRIVATE gyldan::log)
+set_target_properties(contract PROPERTIES CXX_EXTENSIONS OFF)
