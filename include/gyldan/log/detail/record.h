@@ -15,6 +15,7 @@ namespace gyldan::log::detail {
 struct Category {
     std::string name;
     std::atomic<Level> threshold;
+
     Category(std::string text, Level level) : name(std::move(text)), threshold(level) {}
 };
 
@@ -23,7 +24,7 @@ inline std::size_t charged_sum(std::size_t left, std::size_t right) noexcept {
     return right > limit - left ? limit : left + right;
 }
 
-template<class Name> std::string capture_name(Name&& value) {
+template <class Name> std::string capture_name(Name &&value) {
     static_assert(std::convertible_to<Name, std::string_view>,
                   "logging field names must be strings");
     if constexpr (std::is_pointer_v<std::remove_cvref_t<Name>>) {
@@ -38,12 +39,14 @@ template<class Name> std::string capture_name(Name&& value) {
     return std::string{view};
 }
 
-template<class Policy> struct OwnedField {
+template <class Policy> struct OwnedField {
     std::string name;
     typename Policy::stored_type value;
+
     std::size_t charge() const {
         return charged_sum(name.size(), Policy::bytes(value));
     }
+
     RenderedField render() const {
         std::string rendered;
         Render<typename Policy::stored_type>::append(rendered, value);
@@ -51,7 +54,7 @@ template<class Policy> struct OwnedField {
     }
 };
 
-template<class Name, class Value> auto capture_field(Name&& name, Value&& value) {
+template <class Name, class Value> auto capture_field(Name &&name, Value &&value) {
     static_assert(Capturable<Value>, "logging value needs an owned Capture<T> policy");
     using Policy = Capture<std::remove_cvref_t<Value>>;
     static_assert(std::is_nothrow_destructible_v<typename Policy::stored_type>,
@@ -62,21 +65,22 @@ template<class Name, class Value> auto capture_field(Name&& name, Value&& value)
                               Policy::take(std::forward<Value>(value))};
 }
 
-template<class Tuple, std::size_t... I>
-auto capture_fields(Tuple&& inputs, std::index_sequence<I...>) {
-    auto result = std::tuple{
-        capture_field(std::get<I * 2>(std::forward<Tuple>(inputs)),
-                      std::get<I * 2 + 1>(std::forward<Tuple>(inputs)))...};
-    std::apply([](const auto&... field) {
-        const std::array<std::string_view, sizeof...(field)> names{field.name...};
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            for (std::size_t j = 0; j < i; ++j) {
-                if (names[i] == names[j]) {
-                    throw std::invalid_argument("duplicate logging field name");
+template <class Tuple, std::size_t... I>
+auto capture_fields(Tuple &&inputs, std::index_sequence<I...>) {
+    auto result = std::tuple{capture_field(std::get<I * 2>(std::forward<Tuple>(inputs)),
+                                           std::get<I * 2 + 1>(std::forward<Tuple>(inputs)))...};
+    std::apply(
+        [](const auto &...field) {
+            const std::array<std::string_view, sizeof...(field)> names{field.name...};
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                for (std::size_t j = 0; j < i; ++j) {
+                    if (names[i] == names[j]) {
+                        throw std::invalid_argument("duplicate logging field name");
+                    }
                 }
             }
-        }
-    }, result);
+        },
+        result);
     return result;
 }
 
@@ -89,54 +93,67 @@ class Record {
     std::chrono::system_clock::time_point timestamp_ = std::chrono::system_clock::now();
     std::thread::id thread_ = std::this_thread::get_id();
     std::source_location source_;
-protected:
+
+  protected:
     Metadata metadata() const noexcept {
         return {category_->name, event_, level_, timestamp_, thread_, source_};
     }
-    std::size_t name_bytes() const noexcept { return event_.size(); }
-public:
+
+    std::size_t name_bytes() const noexcept {
+        return event_.size();
+    }
+
+  public:
     Record(std::shared_ptr<Category> category, Level level, std::source_location source,
            std::string event)
-        : category_(std::move(category)), event_(std::move(event)), level_(level), source_(source) {}
+        : category_(std::move(category)), event_(std::move(event)), level_(level), source_(source) {
+    }
+
     virtual ~Record() = default;
-    Record(const Record&) = delete;
-    Record& operator=(const Record&) = delete;
+    Record(const Record &) = delete;
+    Record &operator=(const Record &) = delete;
     virtual RenderedEvent render() const = 0;
     virtual std::size_t charge() const = 0;
-    std::source_location source() const noexcept { return source_; }
+
+    std::source_location source() const noexcept {
+        return source_;
+    }
 };
 
-template<class Fields> class TypedRecord final : public Record {
+template <class Fields> class TypedRecord final : public Record {
     Fields fields_;
-public:
+
+  public:
     TypedRecord(std::shared_ptr<Category> category, Level level, std::source_location source,
                 std::string event, Fields fields)
-        : Record(std::move(category), level, source, std::move(event)), fields_(std::move(fields)) {}
+        : Record(std::move(category), level, source, std::move(event)), fields_(std::move(fields)) {
+    }
+
     RenderedEvent render() const override {
         RenderedEvent result{metadata(), {}};
         result.fields.reserve(std::tuple_size_v<Fields>);
-        std::apply([&](const auto&... field) {
-            (result.fields.push_back(field.render()), ...);
-        }, fields_);
+        std::apply([&](const auto &...field) { (result.fields.push_back(field.render()), ...); },
+                   fields_);
         return result;
     }
+
     std::size_t charge() const override {
         auto result = charged_sum(sizeof(*this), name_bytes());
-        std::apply([&](const auto&... field) {
-            ((result = charged_sum(result, field.charge())), ...);
-        }, fields_);
+        std::apply(
+            [&](const auto &...field) { ((result = charged_sum(result, field.charge())), ...); },
+            fields_);
         return result;
     }
 };
 
-template<class... Args>
+template <class... Args>
 auto make_record(std::shared_ptr<Category> category, Level level, std::source_location source,
-                 std::string_view event, Args&&... arguments) {
+                 std::string_view event, Args &&...arguments) {
     static_assert(sizeof...(Args) % 2 == 0, "logging arguments must alternate name and value");
     auto fields = capture_fields(std::forward_as_tuple(std::forward<Args>(arguments)...),
                                  std::make_index_sequence<sizeof...(Args) / 2>{});
-    return std::make_unique<TypedRecord<decltype(fields)>>(
-        std::move(category), level, source, capture_name(event), std::move(fields));
+    return std::make_unique<TypedRecord<decltype(fields)>>(std::move(category), level, source,
+                                                           capture_name(event), std::move(fields));
 }
 
 } // namespace gyldan::log::detail

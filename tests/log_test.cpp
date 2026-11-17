@@ -12,9 +12,13 @@ namespace gl = gyldan::log;
 
 namespace {
 class ChannelProbe final : public gl::Destination {
-public:
+  public:
     mutable std::string observed;
-    bool enabled(std::string_view, gl::Level) const noexcept override { return true; }
+
+    bool enabled(std::string_view, gl::Level) const noexcept override {
+        return true;
+    }
+
     void submit(std::string_view category, gl::Level, std::source_location, std::string_view event,
                 gl::RecordBuilder fields) const override {
         fields.validate();
@@ -22,9 +26,11 @@ public:
         fields.append_to(rendered);
         observed = std::string(category) + ":" + std::string(event) + ":" + rendered.front().value;
     }
+
     void capture_failed(std::exception_ptr, std::source_location) const noexcept override {}
 };
-}
+} // namespace
+
 TEST(Channel, RetainedCategoriesObserveConnectionAndDisconnectionLazily) {
     auto root = gl::Channel::create();
     auto retained = root.category("files");
@@ -39,12 +45,13 @@ TEST(Channel, RetainedCategoriesObserveConnectionAndDisconnectionLazily) {
     GYLDAN_LOG_ERROR(retained, "off", "value", ++evaluated);
     EXPECT_EQ(evaluated, 1u);
 }
+
 TEST(Channel, DescriptionIsCalledOnlyByEnabledProducerAndStaysOutsideRouteLock) {
     auto root = gl::Channel::create();
     auto destination = std::make_shared<ChannelProbe>();
     unsigned described = 0;
     const auto producer = std::this_thread::get_id();
-    auto logger = root.category("mapped").described([&](gl::RecordBuilder& fields) {
+    auto logger = root.category("mapped").described([&](gl::RecordBuilder &fields) {
         EXPECT_EQ(std::this_thread::get_id(), producer);
         ++described;
         root.connect({}); // Re-entry proves the route mutex is no longer held.
@@ -63,38 +70,64 @@ struct Probe {
     int value;
     std::shared_ptr<std::atomic<int>> rendered;
 };
-struct CaptureThrows { std::shared_ptr<std::atomic<bool>> fail; };
-struct RenderThrows { std::shared_ptr<std::atomic<bool>> fail; };
+
+struct CaptureThrows {
+    std::shared_ptr<std::atomic<bool>> fail;
+};
+
+struct RenderThrows {
+    std::shared_ptr<std::atomic<bool>> fail;
+};
 
 namespace gyldan::log {
-template<> struct Capture<Probe> {
+template <> struct Capture<Probe> {
     using stored_type = Probe;
-    static Probe take(const Probe& value) { return value; }
-    static std::size_t bytes(const Probe&) noexcept { return sizeof(Probe); }
+
+    static Probe take(const Probe &value) {
+        return value;
+    }
+
+    static std::size_t bytes(const Probe &) noexcept {
+        return sizeof(Probe);
+    }
 };
-template<> struct Render<Probe> {
-    static void append(std::string& out, const Probe& value) {
+
+template <> struct Render<Probe> {
+    static void append(std::string &out, const Probe &value) {
         value.rendered->fetch_add(1);
         Render<int>::append(out, value.value);
     }
 };
-template<> struct Capture<CaptureThrows> {
+
+template <> struct Capture<CaptureThrows> {
     using stored_type = int;
-    static int take(const CaptureThrows& value) {
+
+    static int take(const CaptureThrows &value) {
         if (value.fail->load()) {
             throw std::bad_alloc{};
         }
         return 1;
     }
-    static std::size_t bytes(const int&) noexcept { return sizeof(int); }
+
+    static std::size_t bytes(const int &) noexcept {
+        return sizeof(int);
+    }
 };
-template<> struct Capture<RenderThrows> {
+
+template <> struct Capture<RenderThrows> {
     using stored_type = RenderThrows;
-    static RenderThrows take(RenderThrows value) { return value; }
-    static std::size_t bytes(const RenderThrows&) noexcept { return sizeof(RenderThrows); }
+
+    static RenderThrows take(RenderThrows value) {
+        return value;
+    }
+
+    static std::size_t bytes(const RenderThrows &) noexcept {
+        return sizeof(RenderThrows);
+    }
 };
-template<> struct Render<RenderThrows> {
-    static void append(std::string& out, const RenderThrows& value) {
+
+template <> struct Render<RenderThrows> {
+    static void append(std::string &out, const RenderThrows &value) {
         if (value.fail->load()) {
             throw std::runtime_error("render failed");
         }
@@ -113,45 +146,66 @@ struct Observed {
     std::thread::id reporter;
     std::vector<gl::RenderedField> fields;
 };
+
 struct Records {
     std::mutex mutex;
     std::vector<Observed> events;
     std::atomic<int> flushes{};
 };
+
 struct RecordingReporter {
     std::shared_ptr<Records> records = std::make_shared<Records>();
-    void report(const gl::RenderedEvent& event) {
+
+    void report(const gl::RenderedEvent &event) {
         std::lock_guard held(records->mutex);
-        records->events.push_back({std::string{event.metadata.category}, std::string{event.metadata.event},
-            event.metadata.level, event.metadata.source, event.metadata.thread,
-            std::this_thread::get_id(), event.fields});
+        records->events.push_back({std::string{event.metadata.category},
+                                   std::string{event.metadata.event}, event.metadata.level,
+                                   event.metadata.source, event.metadata.thread,
+                                   std::this_thread::get_id(), event.fields});
     }
-    void flush() { records->flushes.fetch_add(1); }
+
+    void flush() {
+        records->flushes.fetch_add(1);
+    }
 };
+
 struct Gate {
     std::latch entered{1};
     std::latch release{1};
     std::atomic<bool> first{true};
 };
+
 struct BlockingReporter {
     RecordingReporter output;
     std::shared_ptr<Gate> gate = std::make_shared<Gate>();
-    void report(const gl::RenderedEvent& event) {
+
+    void report(const gl::RenderedEvent &event) {
         if (gate->first.exchange(false)) {
             gate->entered.count_down();
             gate->release.wait();
         }
         output.report(event);
     }
-    void flush() { output.flush(); }
+
+    void flush() {
+        output.flush();
+    }
 };
+
 struct FailingReporter {
-    void report(const gl::RenderedEvent&) { throw std::runtime_error("report failed"); }
-    void flush() { throw std::runtime_error("flush failed"); }
+    void report(const gl::RenderedEvent &) {
+        throw std::runtime_error("report failed");
+    }
+
+    void flush() {
+        throw std::runtime_error("flush failed");
+    }
 };
+
 struct InfoBuild {
     static constexpr auto enabled_levels = gl::LevelSet::of(gl::Level::info, gl::Level::error);
 };
+
 gl::Settings synchronous() {
     return {.default_threshold = gl::Level::trace, .delivery = gl::Delivery::synchronous};
 }
@@ -162,7 +216,10 @@ TEST(Logging, BuildDisabledDoesNotEvaluateLoggerOrArguments) {
     auto logger = runtime.logger("mapped");
     int logger_calls = 0;
     int values = 0;
-    const auto select = [&]() -> auto& { ++logger_calls; return logger; };
+    const auto select = [&]() -> auto & {
+        ++logger_calls;
+        return logger;
+    };
     GYLDAN_LOG_DEBUG(select(), "debug.disabled", "value", ++values);
     EXPECT_EQ(logger_calls, 0);
     EXPECT_EQ(values, 0);
@@ -175,7 +232,10 @@ TEST(Logging, RuntimeDisabledSkipsEventAndValues) {
     auto logger = runtime.logger("mapped");
     logger.set_threshold(gl::Level::off);
     int calls = 0;
-    const auto event_name = [&] { ++calls; return "unexpected"; };
+    const auto event_name = [&] {
+        ++calls;
+        return "unexpected";
+    };
     GYLDAN_LOG_ERROR(logger, event_name(), "value", ++calls);
     EXPECT_EQ(calls, 0);
     EXPECT_TRUE(reporter.records->events.empty());
@@ -205,7 +265,7 @@ TEST(Logging, SourceLocationIsTheCallingSite) {
     const auto expected_line = std::source_location::current().line() + 1;
     GYLDAN_LOG_ERROR(logger, "file.failed", "code", 5);
     ASSERT_EQ(reporter.records->events.size(), 1U);
-    const auto& event = reporter.records->events.front();
+    const auto &event = reporter.records->events.front();
     EXPECT_EQ(event.source.line(), expected_line);
     EXPECT_EQ(std::filesystem::path{event.source.file_name()}.filename(), "log_test.cpp");
     EXPECT_NE(std::string{event.source.function_name()}.find("TestBody"), std::string::npos);
@@ -237,9 +297,8 @@ TEST(Logging, BackgroundCapturesBorrowedBytesAndRendersOnWorker) {
     {
         std::string text{"a\0b", 3};
         std::array bytes{std::byte{0}, std::byte{255}};
-        GYLDAN_LOG_DEBUG(logger, "owned.snapshot",
-            "text", std::string_view{text}, "bytes", std::span{bytes},
-            "probe", Probe{17, renders});
+        GYLDAN_LOG_DEBUG(logger, "owned.snapshot", "text", std::string_view{text}, "bytes",
+                         std::span{bytes}, "probe", Probe{17, renders});
         text.assign("changed");
         bytes.fill(std::byte{1});
     }
@@ -247,7 +306,7 @@ TEST(Logging, BackgroundCapturesBorrowedBytesAndRendersOnWorker) {
     reporter.gate->release.count_down();
     runtime.stop_and_drain();
     ASSERT_EQ(reporter.output.records->events.size(), 2U);
-    const auto& event = reporter.output.records->events.back();
+    const auto &event = reporter.output.records->events.back();
     EXPECT_EQ(event.fields[0].value, (std::string{"a\0b", 3}));
     EXPECT_EQ(event.fields[1].value, "00ff");
     EXPECT_EQ(event.fields[2].value, "17");
@@ -277,7 +336,8 @@ TEST(Logging, ImmutableOwnershipSurvivesUntilDeliveryAndThenReleases) {
 TEST(Logging, ConcurrentProducersDeliverCompleteRecords) {
     RecordingReporter reporter;
     gl::Runtime runtime{gl::Settings{.default_threshold = gl::Level::trace,
-        .queue_capacity = gl::QueueBytes{4 * 1024 * 1024}}, reporter};
+                                     .queue_capacity = gl::QueueBytes{4 * 1024 * 1024}},
+                        reporter};
     auto logger = runtime.logger("concurrent");
     constexpr int thread_count = 4;
     constexpr int events_per_thread = 100;
@@ -296,15 +356,16 @@ TEST(Logging, ConcurrentProducersDeliverCompleteRecords) {
     EXPECT_EQ(runtime.statistics().failed.value(), 0U);
     EXPECT_EQ(runtime.statistics().dropped.value(), 0U);
     ASSERT_EQ(reporter.records->events.size(), thread_count * events_per_thread);
-    for (const auto& event : reporter.records->events) {
+    for (const auto &event : reporter.records->events) {
         EXPECT_EQ(event.fields.size(), 2U);
     }
 }
 
 TEST(Logging, QueueOverflowIsCountedAndDoesNotWaitForReporter) {
     BlockingReporter reporter;
-    gl::Runtime runtime{gl::Settings{.default_threshold = gl::Level::trace,
-        .queue_capacity = gl::QueueBytes{1024}}, reporter};
+    gl::Runtime runtime{
+        gl::Settings{.default_threshold = gl::Level::trace, .queue_capacity = gl::QueueBytes{1024}},
+        reporter};
     auto logger = runtime.logger("overflow");
     GYLDAN_LOG_INFO(logger, "hold.worker");
     reporter.gate->entered.wait();
@@ -417,8 +478,9 @@ struct DescribedOwner {
     mutable std::atomic<int> calls{};
     mutable std::atomic<bool> correct_thread{true};
     std::atomic<bool> fail{};
+
     auto log_context() const {
-        return [this](auto& entry) {
+        return [this](auto &entry) {
             calls.fetch_add(1);
             if (std::this_thread::get_id() != producer) {
                 correct_thread.store(false);
@@ -471,7 +533,7 @@ TEST(ContextLogging, DescriptionRunsOnProducerAndOwnedFieldsOutliveOwner) {
     reporter.gate->release.count_down();
     runtime.stop_and_drain();
     ASSERT_EQ(reporter.output.records->events.size(), 2U);
-    const auto& event = reporter.output.records->events.back();
+    const auto &event = reporter.output.records->events.back();
     EXPECT_EQ(event.source.line(), expected_line);
     ASSERT_EQ(event.fields.size(), 3U);
     EXPECT_EQ(event.fields[0].value, "database-A");
@@ -505,8 +567,12 @@ TEST(ContextLogging, ContextAndStatementNamesMustNotCollide) {
 TEST(ContextLogging, CopiedHandleFacadeCanProvideItsOwnDescription) {
     struct Handle {
         std::shared_ptr<DescribedOwner> state;
-        auto log_context() const { return state->log_context(); }
+
+        auto log_context() const {
+            return state->log_context();
+        }
     };
+
     RecordingReporter reporter;
     gl::Runtime runtime{synchronous(), reporter};
     const auto owner = std::make_shared<DescribedOwner>();
@@ -523,13 +589,13 @@ TEST(ContextLogging, ContextsComposeAndDescriptionCanBeExplicit) {
     auto owner = std::make_shared<DescribedOwner>();
     auto base = gl::with_context(runtime.logger("files"), owner);
     const auto operation = std::make_shared<const std::string>("sync");
-    auto logger = gl::with_context(base, operation, [state = operation.get()](auto& entry) {
+    auto logger = gl::with_context(base, operation, [state = operation.get()](auto &entry) {
         entry.add("operation", *state);
     });
     auto copied = logger;
     GYLDAN_LOG_INFO(copied, "composed", "offset", 5);
     ASSERT_EQ(reporter.records->events.size(), 1U);
-    const auto& fields = reporter.records->events.front().fields;
+    const auto &fields = reporter.records->events.front().fields;
     ASSERT_EQ(fields.size(), 4U);
     EXPECT_EQ(fields[2].value, "sync");
     EXPECT_EQ(fields[3].value, "5");
@@ -556,9 +622,8 @@ TEST(ContextLogging, ContextValuesAreFormattedOnlyByDeliveryWorker) {
     reporter.gate->entered.wait();
     const auto renders = std::make_shared<std::atomic<int>>(0);
     auto owner = std::make_shared<Probe>(Probe{77, renders});
-    auto logger = gl::with_context(base, owner, [state = owner.get()](auto& entry) {
-        entry.add("probe", *state);
-    });
+    auto logger = gl::with_context(
+        base, owner, [state = owner.get()](auto &entry) { entry.add("probe", *state); });
     GYLDAN_LOG_INFO(logger, "deferred.context");
     EXPECT_EQ(renders->load(), 0);
     reporter.gate->release.count_down();
@@ -570,7 +635,8 @@ TEST(ContextLogging, ContextValuesAreFormattedOnlyByDeliveryWorker) {
 TEST(ContextLogging, SharedBoundLoggerSupportsConcurrentProducers) {
     RecordingReporter reporter;
     gl::Runtime runtime{gl::Settings{.default_threshold = gl::Level::trace,
-        .queue_capacity = gl::QueueBytes{4 * 1024 * 1024}}, reporter};
+                                     .queue_capacity = gl::QueueBytes{4 * 1024 * 1024}},
+                        reporter};
     const auto owner = std::make_shared<DescribedOwner>();
     auto logger = gl::with_context(runtime.logger("files"), owner);
     std::vector<std::jthread> producers;

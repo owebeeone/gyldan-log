@@ -17,35 +17,45 @@ enum class Level { trace, debug, info, warning, error, critical, off };
 
 constexpr std::string_view name(Level level) noexcept {
     switch (level) {
-    case Level::trace: return "trace";
-    case Level::debug: return "debug";
-    case Level::info: return "info";
-    case Level::warning: return "warning";
-    case Level::error: return "error";
-    case Level::critical: return "critical";
-    case Level::off: return "off";
+    case Level::trace:
+        return "trace";
+    case Level::debug:
+        return "debug";
+    case Level::info:
+        return "info";
+    case Level::warning:
+        return "warning";
+    case Level::error:
+        return "error";
+    case Level::critical:
+        return "critical";
+    case Level::off:
+        return "off";
     }
     return "invalid";
 }
 
 class LevelSet {
     std::array<bool, static_cast<std::size_t>(Level::off)> values_{};
-public:
-    template<class... Levels>
-    static constexpr LevelSet of(Levels... levels) noexcept {
+
+  public:
+    template <class... Levels> static constexpr LevelSet of(Levels... levels) noexcept {
         LevelSet result;
         (result.include(levels), ...);
         return result;
     }
+
     static constexpr LevelSet all() noexcept {
-        return of(Level::trace, Level::debug, Level::info,
-                  Level::warning, Level::error, Level::critical);
+        return of(Level::trace, Level::debug, Level::info, Level::warning, Level::error,
+                  Level::critical);
     }
+
     constexpr bool contains(Level level) const noexcept {
         const auto index = static_cast<std::size_t>(level);
         return index < values_.size() && values_[index];
     }
-private:
+
+  private:
     constexpr void include(Level level) noexcept {
         const auto index = static_cast<std::size_t>(level);
         if (index < values_.size()) {
@@ -60,20 +70,29 @@ struct DefaultBuild {
 
 class QueueBytes {
     std::size_t value_;
-public:
+
+  public:
     explicit constexpr QueueBytes(std::size_t value) : value_(value) {
         if (value == 0) {
             throw std::invalid_argument("logging queue capacity must be positive");
         }
     }
-    constexpr std::size_t value() const noexcept { return value_; }
+
+    constexpr std::size_t value() const noexcept {
+        return value_;
+    }
 };
 
 class EventCount {
     std::size_t value_{};
-public:
+
+  public:
     explicit constexpr EventCount(std::size_t value = 0) noexcept : value_(value) {}
-    constexpr std::size_t value() const noexcept { return value_; }
+
+    constexpr std::size_t value() const noexcept {
+        return value_;
+    }
+
     friend constexpr bool operator==(EventCount, EventCount) = default;
 };
 
@@ -88,6 +107,7 @@ struct Settings {
 };
 
 enum class FailureKind { capture, rendering, reporting, flushing };
+
 struct Failure {
     FailureKind kind;
     std::exception_ptr cause;
