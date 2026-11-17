@@ -63,8 +63,9 @@ descriptor, callback or event-consumption task.
 
 See [database-scoped integration](GYLDAN_INTEGRATION.md) for the proposed Python
 controls, automatic database/handle fields, existing context seams, opening
-diagnostics and lifecycle rules. Native output and the initial Files/Mapped/Shared
-instrumentation are implemented; Python bindings remain proposed.
+diagnostics and lifecycle rules. Native output, the initial Files/Mapped/Shared
+instrumentation and the separate Shared Python logging plugin are implemented.
+The native Python Core model-handle binding remains separate work.
 
 ## Gates and compilation
 

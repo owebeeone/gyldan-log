@@ -2,8 +2,9 @@
 
 Status: the generic logger, lazy context binding, native append sink and Shared
 database routing are implemented. Files, Mapped and Shared emit the initial
-diagnostics described below. Python-facing functions remain a binding proposal;
-there is no native Shared-to-Python bridge in the current Python packages.
+diagnostics described below. The separate `gyldan-shared-py` plugin exposes
+native catalog/session and logging controls to Python. Core model handles and
+the object-layer native provider are not yet bound by that initial plugin.
 
 ## Native controls
 
@@ -197,12 +198,15 @@ Catalog reserves the `logs` name during inventory so the default directory is
 not inspected as a database file. Symlink handling remains ordinary filesystem
 behavior; this feature adds no symlink checks or refusal policy.
 
-## Proposed Python controls
+## Python controls
 
-The database object identifies the target:
+The opened native session identifies the target. The generic facade forwards
+controls to the selected plugin; it does not import a backend automatically:
 
 ```python
-# Illustrative names; these bindings do not exist yet.
+import gyldan
+from gyldan_shared import Catalog
+database = Catalog("./data").open()
 actual_path = gyldan.enable_logging(database, level="warning")
 
 actual_path = gyldan.enable_logging_in(
@@ -216,8 +220,7 @@ gyldan.set_log_level(database, "debug", category="mapped")
 gyldan.disable_logging(database)
 ```
 
-The Python names above are illustrative. The implemented native enabling
-functions have the same two forms. Both return the resolved
+The Python and native enabling functions use the same two forms. Both return the resolved
 file path, including the root-journal-derived basename. Opening a
 destination is a control operation and reports failure normally. Later logging
 failures remain diagnostic failures, separate from database transaction results.
@@ -228,9 +231,11 @@ native open/create boundary accepts `Sources<Traits>::logging`, an optional
 the output after root-journal selection and before native recovery begins.
 Failures before selection have no selected root-journal destination and are
 returned normally; this implementation does not invent a separate fallback log.
-The future Python bridge must pass these settings before native opening if it
-needs recovery diagnostics. Creation's initial UnitFiles bootstrap also precedes
-root-journal selection; the later native opening/recovery phase is covered.
+The Python plugin passes these settings before native opening when its
+`log_level` argument or `GYLDAN_ENABLE_LOGS` enables diagnostics. Environment
+handling, exit registration and Python ownership belong to that plugin, not
+gyldan-log. Creation's initial UnitFiles bootstrap also precedes root-journal
+selection; the later native opening/recovery phase is covered.
 
 ## Passing context through components
 
