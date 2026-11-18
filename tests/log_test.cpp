@@ -14,6 +14,7 @@ namespace {
 class ChannelProbe final : public gl::Destination {
   public:
     mutable std::string observed;
+    mutable unsigned capture_failures = 0;
 
     bool enabled(std::string_view, gl::Level) const noexcept override {
         return true;
@@ -27,7 +28,9 @@ class ChannelProbe final : public gl::Destination {
         observed = std::string(category) + ":" + std::string(event) + ":" + rendered.front().value;
     }
 
-    void capture_failed(std::exception_ptr, std::source_location) const noexcept override {}
+    void capture_failed(std::exception_ptr, std::source_location) const noexcept override {
+        ++capture_failures;
+    }
 };
 } // namespace
 
@@ -64,6 +67,28 @@ TEST(Channel, DescriptionIsCalledOnlyByEnabledProducerAndStaysOutsideRouteLock) 
     EXPECT_EQ(described, 1u);
     EXPECT_EQ(destination->observed, "mapped:enabled:owned-id");
     EXPECT_FALSE(logger.enabled(gl::Level::error));
+}
+
+TEST(Channel, DescriptionFailureStaysWithOriginallySelectedDestination) {
+    for (const bool reconnect : {false, true}) {
+        SCOPED_TRACE(reconnect);
+        auto root = gl::Channel::create();
+        auto original = std::make_shared<ChannelProbe>();
+        auto replacement = std::make_shared<ChannelProbe>();
+        root.connect(original);
+        auto logger = root.described([&](gl::RecordBuilder &fields) {
+            fields.add("partial", 1);
+            root.connect(reconnect ? replacement : nullptr);
+            throw std::runtime_error("description failed");
+        });
+
+        GYLDAN_LOG_ERROR(logger, "description.failed");
+
+        EXPECT_EQ(original->capture_failures, 1u);
+        EXPECT_EQ(replacement->capture_failures, 0u);
+        EXPECT_TRUE(original->observed.empty());
+        EXPECT_TRUE(replacement->observed.empty());
+    }
 }
 
 struct Probe {

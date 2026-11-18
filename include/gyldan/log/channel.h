@@ -107,13 +107,13 @@ class Channel {
         if (!output || !output->enabled(category_, level)) {
             return;
         }
-        RecordBuilder fields;
-        if (description_) {
-            description_->add(fields);
-        }
-        std::invoke(describe, fields);
-        fields.add(std::forward<Args>(arguments)...);
         try {
+            RecordBuilder fields;
+            if (description_) {
+                description_->add(fields);
+            }
+            std::invoke(describe, fields);
+            fields.add(std::forward<Args>(arguments)...);
             output->submit(category_, level, source, event, std::move(fields));
         } catch (...) {
             output->capture_failed(std::current_exception(), source);
