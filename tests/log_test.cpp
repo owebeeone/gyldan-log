@@ -12,24 +12,50 @@ namespace gl = gyldan::log;
 
 namespace {
 class ChannelProbe final : public gl::Destination {
+    std::string_view allowed_category_;
+
   public:
     mutable std::string observed;
+    mutable std::vector<gl::RenderedField> observed_fields;
     mutable unsigned capture_failures = 0;
 
-    bool enabled(std::string_view, gl::Level) const noexcept override {
-        return true;
+    explicit ChannelProbe(std::string_view allowed_category = {})
+        : allowed_category_(allowed_category) {}
+
+    bool enabled(std::string_view category, gl::Level) const noexcept override {
+        return allowed_category_.empty() || category == allowed_category_;
     }
 
     void submit(std::string_view category, gl::Level, std::source_location, std::string_view event,
                 gl::RecordBuilder fields) const override {
         fields.validate();
-        std::vector<gl::RenderedField> rendered;
-        fields.append_to(rendered);
-        observed = std::string(category) + ":" + std::string(event) + ":" + rendered.front().value;
+        observed_fields.clear();
+        fields.append_to(observed_fields);
+        observed = std::string(category) + ":" + std::string(event);
+        if (!observed_fields.empty()) {
+            observed += ":" + observed_fields.front().value;
+        }
     }
 
     void capture_failed(std::exception_ptr, std::source_location) const noexcept override {
         ++capture_failures;
+    }
+};
+
+struct DescribeOwner {
+    std::weak_ptr<const unsigned> owner;
+    const char *key;
+
+    DescribeOwner(std::weak_ptr<const unsigned> state, const char *field)
+        : owner(std::move(state)), key(field) {}
+
+    DescribeOwner(DescribeOwner &&) = default;
+    DescribeOwner &operator=(DescribeOwner &&) = default;
+
+    void operator()(gl::RecordBuilder &fields) const {
+        const auto retained = owner.lock();
+        ASSERT_TRUE(retained);
+        fields.add(key, *retained);
     }
 };
 
@@ -89,6 +115,28 @@ TEST(Channel, DescriptionIsCalledOnlyByEnabledProducerAndStaysOutsideRouteLock) 
     EXPECT_EQ(described, 1u);
     EXPECT_EQ(destination->observed, "mapped:enabled:owned-id");
     EXPECT_FALSE(logger.enabled(gl::Level::error));
+}
+
+TEST(Channel, RebindingDuringEventRetainsOriginalCategoryAndDescription) {
+    auto original = std::make_shared<ChannelProbe>("mapped");
+    auto replacement = std::make_shared<ChannelProbe>("files");
+    auto logger = gl::Channel::create().category("mapped").described(
+        [](gl::RecordBuilder &fields) { fields.add("handle", "old"); });
+    auto other = gl::Channel::create().category("files").described(
+        [](gl::RecordBuilder &fields) { fields.add("handle", "new"); });
+    logger.connect(original);
+    other.connect(replacement);
+    auto rebind = [&]() -> std::string_view {
+        logger = other;
+        return "first";
+    };
+
+    GYLDAN_LOG_ERROR(logger, rebind());
+    EXPECT_EQ(original->observed, "mapped:first:old");
+    EXPECT_TRUE(replacement->observed.empty());
+
+    GYLDAN_LOG_ERROR(logger, "second");
+    EXPECT_EQ(replacement->observed, "files:second:new");
 }
 
 TEST(Channel, DescriptionFailureStaysWithOriginallySelectedDestination) {
@@ -172,6 +220,52 @@ TEST(Channel, ComposedContextPinsRouteBeforeEvaluatingArguments) {
     EXPECT_EQ(original->capture_failures, 0u);
     EXPECT_EQ(replacement->capture_failures, 1u);
     EXPECT_TRUE(replacement->observed.empty());
+}
+
+TEST(Channel, RebindingComposedLoggerDuringFieldRetainsOriginalOwners) {
+    auto original = std::make_shared<ChannelProbe>("mapped");
+    auto replacement = std::make_shared<ChannelProbe>("files");
+    std::weak_ptr<const unsigned> old_inner;
+    std::weak_ptr<const unsigned> old_outer;
+    auto bind = [](gl::Channel channel, unsigned value, std::weak_ptr<const unsigned> &inner_owner,
+                   std::weak_ptr<const unsigned> &outer_owner) {
+        auto inner = std::make_shared<const unsigned>(value);
+        auto outer = std::make_shared<const unsigned>(value + 1);
+        inner_owner = inner;
+        outer_owner = outer;
+        auto nested = gl::with_context(std::move(channel), std::move(inner),
+                                       DescribeOwner{inner_owner, "inner"});
+        return gl::with_context(std::move(nested), std::move(outer),
+                                DescribeOwner{outer_owner, "outer"});
+    };
+    auto root = gl::Channel::create().category("mapped");
+    auto other = gl::Channel::create().category("files");
+    root.connect(original);
+    other.connect(replacement);
+    auto logger = bind(root, 42, old_inner, old_outer);
+    std::weak_ptr<const unsigned> new_inner;
+    std::weak_ptr<const unsigned> new_outer;
+    auto next = bind(other, 7, new_inner, new_outer);
+
+    auto rebind = [&] {
+        logger = std::move(next);
+        EXPECT_FALSE(old_inner.expired());
+        EXPECT_FALSE(old_outer.expired());
+        return 99;
+    };
+    GYLDAN_LOG_ERROR(logger, "first", "value", rebind());
+    EXPECT_EQ(original->observed, "mapped:first:42");
+    ASSERT_EQ(original->observed_fields.size(), 3u);
+    EXPECT_EQ(original->observed_fields[1].value, "43");
+    EXPECT_EQ(original->observed_fields[2].value, "99");
+    EXPECT_TRUE(old_inner.expired());
+    EXPECT_TRUE(old_outer.expired());
+    EXPECT_TRUE(replacement->observed.empty());
+
+    GYLDAN_LOG_ERROR(logger, "second");
+    EXPECT_EQ(replacement->observed, "files:second:7");
+    ASSERT_EQ(replacement->observed_fields.size(), 2u);
+    EXPECT_EQ(replacement->observed_fields[1].value, "8");
 }
 
 TEST(Macros, CustomNoncopyableLoggerKeepsTheExistingInterface) {
@@ -630,6 +724,62 @@ TEST(ContextLogging, DisabledCallsNeverDescribeOrEvaluateFields) {
     GYLDAN_LOG_ERROR(logger, "runtime.disabled", "value", ++values);
     EXPECT_EQ(owner->calls.load(), 0);
     EXPECT_EQ(values, 0);
+}
+
+TEST(ContextLogging, RebindingRuntimeLoggerKeepsTheOriginalRoute) {
+    RecordingReporter original;
+    RecordingReporter replacement;
+    gl::Runtime first{synchronous(), original};
+    gl::Runtime second{synchronous(), replacement};
+    auto plain = first.logger("mapped");
+    auto next = second.logger("files");
+    next.set_threshold(gl::Level::off);
+    auto rebind_event = [&]() -> std::string_view {
+        plain = next;
+        return "first.plain";
+    };
+    GYLDAN_LOG_ERROR(plain, rebind_event());
+
+    auto owner = std::make_shared<DescribedOwner>();
+    std::weak_ptr<DescribedOwner> old_owner = owner;
+    auto bound = gl::with_context(first.logger("mapped"), std::move(owner));
+    auto next_owner = std::make_shared<DescribedOwner>();
+    next_owner->handle = "handle-B";
+    auto rebind_field = [&] {
+        bound = gl::with_context(next, next_owner);
+        EXPECT_FALSE(old_owner.expired());
+        return 42;
+    };
+    GYLDAN_LOG_ERROR(bound, "first.bound", "value", rebind_field());
+
+    GYLDAN_LOG_ERROR(plain, "disabled.plain");
+    GYLDAN_LOG_ERROR(bound, "disabled.bound");
+    EXPECT_TRUE(old_owner.expired());
+    EXPECT_TRUE(replacement.records->events.empty());
+    ASSERT_EQ(original.records->events.size(), 2u);
+    const auto &first_plain = original.records->events[0];
+    const auto &first_bound = original.records->events[1];
+    EXPECT_EQ(first_plain.category, "mapped");
+    EXPECT_EQ(first_plain.event, "first.plain");
+    EXPECT_EQ(first_bound.category, "mapped");
+    EXPECT_EQ(first_bound.event, "first.bound");
+    ASSERT_EQ(first_bound.fields.size(), 3u);
+    EXPECT_EQ(first_bound.fields[1].value, "handle-A");
+    EXPECT_EQ(first_bound.fields[2].value, "42");
+
+    next.set_threshold(gl::Level::error);
+    GYLDAN_LOG_ERROR(plain, "next.plain");
+    GYLDAN_LOG_ERROR(bound, "next.bound");
+    EXPECT_EQ(original.records->events.size(), 2u);
+    ASSERT_EQ(replacement.records->events.size(), 2u);
+    const auto &next_plain = replacement.records->events[0];
+    const auto &next_bound = replacement.records->events[1];
+    EXPECT_EQ(next_plain.category, "files");
+    EXPECT_EQ(next_plain.event, "next.plain");
+    EXPECT_EQ(next_bound.category, "files");
+    EXPECT_EQ(next_bound.event, "next.bound");
+    ASSERT_EQ(next_bound.fields.size(), 2u);
+    EXPECT_EQ(next_bound.fields[1].value, "handle-B");
 }
 
 TEST(ContextLogging, DescriptionRunsOnProducerAndOwnedFieldsOutliveOwner) {

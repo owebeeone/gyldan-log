@@ -11,6 +11,7 @@
 #include <thread>
 #include <utility>
 
+#include "detail/call_target.h"
 #include "detail/record.h"
 #include "reporters.h"
 #include "record_builder.h"
@@ -189,6 +190,10 @@ template <class Build = DefaultBuild, EventReporter ReporterType = TextReporter>
     Logger(std::shared_ptr<detail::State<ReporterType>> state,
            std::shared_ptr<detail::Category> category)
         : state_(std::move(state)), category_(std::move(category)) {}
+
+    friend Logger pin_log_route(detail::PinLogRoute<Logger>, const Logger &logger) noexcept {
+        return logger;
+    }
 
   public:
     static constexpr auto build_levels = Build::enabled_levels;

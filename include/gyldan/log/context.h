@@ -9,31 +9,45 @@
 #include "record_builder.h"
 
 namespace gyldan::log {
+namespace detail {
+template <class Owner, class Describe> struct ContextBinding {
+    Owner owner;
+    Describe describe;
+};
+} // namespace detail
 
 // Keep this bound view outside Owner. Owner may store/provide a non-owning
 // description callback; it must not store a bound view owning itself.
 template <class Inner, class Owner, class Describe> class ContextLogger {
-    Inner inner_;
-    Owner owner_;
-    Describe describe_;
+    template <class, class, class> friend class ContextLogger;
 
+    using Binding = detail::ContextBinding<Owner, Describe>;
     using InnerRouteTag = detail::PinLogRoute<std::remove_cv_t<Inner>>;
+
+    Inner inner_;
+    std::shared_ptr<const Binding> binding_;
+
+    ContextLogger(Inner inner, std::shared_ptr<const Binding> binding) noexcept
+        : inner_(std::move(inner)), binding_(std::move(binding)) {}
+
+    auto pinned_call() const noexcept {
+        auto target = pin_log_route(InnerRouteTag{}, inner_);
+        return ContextLogger<decltype(target), Owner, Describe>{std::move(target), binding_};
+    }
 
     friend auto pin_log_route(detail::PinLogRoute<ContextLogger>,
                               const ContextLogger &logger) noexcept
         requires requires { pin_log_route(InnerRouteTag{}, logger.inner_); }
     {
-        auto target = pin_log_route(InnerRouteTag{}, logger.inner_);
-        return ContextLogger<decltype(target), const Owner *,
-                             std::reference_wrapper<const Describe>>{
-            std::move(target), std::addressof(logger.owner_), std::cref(logger.describe_)};
+        return logger.pinned_call();
     }
 
   public:
     static constexpr auto build_levels = Inner::build_levels;
 
     ContextLogger(Inner inner, Owner owner, Describe describe)
-        : inner_(std::move(inner)), owner_(std::move(owner)), describe_(std::move(describe)) {
+        : inner_(std::move(inner)),
+          binding_(std::make_shared<const Binding>(std::move(owner), std::move(describe))) {
         static_assert(std::invocable<const Describe &, RecordBuilder &>,
                       "logging description must accept RecordBuilder& through a const callback");
     }
@@ -57,14 +71,17 @@ template <class Inner, class Owner, class Describe> class ContextLogger {
     template <class... Args>
     void submit(Level level, std::source_location source, std::string_view event,
                 Args &&...arguments) const {
-        inner_.submit_described(level, source, event, describe_, std::forward<Args>(arguments)...);
+        const auto binding = binding_;
+        inner_.submit_described(level, source, event, binding->describe,
+                                std::forward<Args>(arguments)...);
     }
 
     template <class Next, class... Args>
     void submit_described(Level level, std::source_location source, std::string_view event,
                           const Next &next, Args &&...arguments) const {
+        const auto binding = binding_;
         const auto combined = [&](RecordBuilder &entry) {
-            std::invoke(describe_, entry);
+            std::invoke(binding->describe, entry);
             std::invoke(next, entry);
         };
         inner_.submit_described(level, source, event, combined, std::forward<Args>(arguments)...);

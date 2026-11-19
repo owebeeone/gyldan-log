@@ -32,12 +32,14 @@ Rebinding during recovery replaces that unit description rather than duplicating
 reserved fields. Native categories are `files`, `mapped`, `journal` and `shared`.
 
 The reconfigurable `Channel` pins its destination under a mutex at the start
-of each logging call, including through composed contexts. The lock is
-released before checking the destination, evaluating event or field
-expressions, invoking a description or submitting a record. An in-progress
-call reports failures to its pinned destination, even if an expression
-disconnects or replaces it. Replacement releases the old destination
-outside that mutex. No atomic shared-pointer specialization is required.
+of each logging call, along with its category and description binding.
+The logger from `Runtime::logger()` retains its runtime and category.
+Composed contexts retain their description callbacks and owners for that call.
+The lock is released before checking the destination, evaluating event or
+field expressions, invoking a description or submitting a record. Rebinding
+a logger inside the call changes the binding for subsequent calls. The current
+call submits its record or reports failure to the destination it pinned.
+Replacement releases the old destination outside the mutex.
 
 ## Recommendation
 

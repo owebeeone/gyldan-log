@@ -37,7 +37,7 @@ class Channel {
         }
     }
 
-    std::string category_;
+    std::shared_ptr<const std::string> category_;
 
     struct Description {
         virtual ~Description() = default;
@@ -59,11 +59,16 @@ class Channel {
     struct PinnedCall {
         static constexpr auto build_levels = DefaultBuild::enabled_levels;
 
-        const Channel &channel;
         std::shared_ptr<const Destination> output;
+        std::shared_ptr<const std::string> category;
+        std::shared_ptr<const Description> description;
+
+        std::string_view category_name() const noexcept {
+            return category ? std::string_view{*category} : std::string_view{};
+        }
 
         bool enabled(Level level) const noexcept {
-            return output && output->enabled(channel.category_, level);
+            return output && output->enabled(category_name(), level);
         }
 
         template <class... Args>
@@ -77,12 +82,12 @@ class Channel {
         void submit_described(Level level, std::source_location source, std::string_view event,
                               const Describe &describe, Args &&...arguments) const {
             RecordBuilder fields;
-            if (channel.description_) {
-                channel.description_->add(fields);
+            if (description) {
+                description->add(fields);
             }
             std::invoke(describe, fields);
             fields.add(std::forward<Args>(arguments)...);
-            output->submit(channel.category_, level, source, event, std::move(fields));
+            output->submit(category_name(), level, source, event, std::move(fields));
         }
 
         void capture_failed(std::exception_ptr cause, std::source_location source) const noexcept {
@@ -93,7 +98,11 @@ class Channel {
     };
 
     PinnedCall pinned_call() const noexcept {
-        return {*this, snapshot()};
+        auto output = snapshot();
+        if (!output) {
+            return {};
+        }
+        return {std::move(output), category_, description_};
     }
 
     friend auto pin_log_route(detail::PinLogRoute<Channel>, const Channel &channel) noexcept {
@@ -112,7 +121,7 @@ class Channel {
 
     Channel category(std::string_view name) const {
         auto result = *this;
-        result.category_ = name;
+        result.category_ = std::make_shared<const std::string>(name);
         return result;
     }
 
