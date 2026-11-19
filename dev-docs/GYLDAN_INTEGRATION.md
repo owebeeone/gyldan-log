@@ -31,9 +31,12 @@ unit description to their folder so downstream file records identify the handle.
 Rebinding during recovery replaces that unit description rather than duplicating
 reserved fields. Native categories are `files`, `mapped`, `journal` and `shared`.
 
-The reconfigurable `Channel` copies its destination shared pointer under a mutex.
-The lock is released before checking the destination, invoking a description,
-capturing fields or submitting a record. Replacement releases the old destination
+The reconfigurable `Channel` pins its destination under a mutex at the start
+of each logging call, including through composed contexts. The lock is
+released before checking the destination, evaluating event or field
+expressions, invoking a description or submitting a record. An in-progress
+call reports failures to its pinned destination, even if an expression
+disconnects or replaces it. Replacement releases the old destination
 outside that mutex. No atomic shared-pointer specialization is required.
 
 ## Recommendation

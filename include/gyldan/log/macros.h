@@ -4,6 +4,7 @@
 #include <source_location>
 #include <type_traits>
 
+#include "detail/call_target.h"
 #include "types.h"
 
 // Ordinary C++ guards keep disabled payloads type-checked. The level must be a
@@ -19,14 +20,16 @@
             gyldan_log_detail_logger_type_::build_levels.contains(gyldan_log_detail_level_);       \
         if (gyldan_log_detail_built_) {                                                            \
             auto &&gyldan_log_detail_logger_ = (logger_expression);                                \
-            if (gyldan_log_detail_logger_.enabled(gyldan_log_detail_level_)) {                     \
+            auto &&gyldan_log_detail_target_ =                                                     \
+                ::gyldan::log::detail::call_target(gyldan_log_detail_logger_);                     \
+            if (gyldan_log_detail_target_.enabled(gyldan_log_detail_level_)) {                     \
                 const auto gyldan_log_detail_source_ = ::std::source_location::current();          \
                 try {                                                                              \
-                    gyldan_log_detail_logger_.submit(                                              \
+                    gyldan_log_detail_target_.submit(                                              \
                         gyldan_log_detail_level_, gyldan_log_detail_source_,                       \
                         (event_expression)__VA_OPT__(, ) __VA_ARGS__);                             \
                 } catch (...) {                                                                    \
-                    gyldan_log_detail_logger_.capture_failed(::std::current_exception(),           \
+                    gyldan_log_detail_target_.capture_failed(::std::current_exception(),           \
                                                              gyldan_log_detail_source_);           \
                 }                                                                                  \
             }                                                                                      \

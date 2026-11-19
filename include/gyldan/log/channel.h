@@ -2,6 +2,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include "detail/call_target.h"
 #include "runtime.h"
 
 namespace gyldan::log {
@@ -55,8 +56,52 @@ class Channel {
 
     std::shared_ptr<const Description> description_;
 
+    struct PinnedCall {
+        static constexpr auto build_levels = DefaultBuild::enabled_levels;
+
+        const Channel &channel;
+        std::shared_ptr<const Destination> output;
+
+        bool enabled(Level level) const noexcept {
+            return output && output->enabled(channel.category_, level);
+        }
+
+        template <class... Args>
+        void submit(Level level, std::source_location source, std::string_view event,
+                    Args &&...arguments) const {
+            submit_described(
+                level, source, event, [](RecordBuilder &) {}, std::forward<Args>(arguments)...);
+        }
+
+        template <class Describe, class... Args>
+        void submit_described(Level level, std::source_location source, std::string_view event,
+                              const Describe &describe, Args &&...arguments) const {
+            RecordBuilder fields;
+            if (channel.description_) {
+                channel.description_->add(fields);
+            }
+            std::invoke(describe, fields);
+            fields.add(std::forward<Args>(arguments)...);
+            output->submit(channel.category_, level, source, event, std::move(fields));
+        }
+
+        void capture_failed(std::exception_ptr cause, std::source_location source) const noexcept {
+            if (output) {
+                output->capture_failed(std::move(cause), source);
+            }
+        }
+    };
+
+    PinnedCall pinned_call() const noexcept {
+        return {*this, snapshot()};
+    }
+
+    friend auto pin_log_route(detail::PinLogRoute<Channel>, const Channel &channel) noexcept {
+        return channel.pinned_call();
+    }
+
   public:
-    static constexpr auto build_levels = DefaultBuild::enabled_levels;
+    static constexpr auto build_levels = PinnedCall::build_levels;
     Channel() = default;
 
     static Channel create() {
@@ -89,8 +134,7 @@ class Channel {
     }
 
     bool enabled(Level level) const noexcept {
-        const auto output = snapshot();
-        return output && build_levels.contains(level) && output->enabled(category_, level);
+        return build_levels.contains(level) && pinned_call().enabled(level);
     }
 
     template <class... Args>
@@ -103,28 +147,20 @@ class Channel {
     template <class Describe, class... Args>
     void submit_described(Level level, std::source_location source, std::string_view event,
                           const Describe &describe, Args &&...arguments) const {
-        const auto output = snapshot();
-        if (!output || !output->enabled(category_, level)) {
+        const auto target = pinned_call();
+        if (!target.enabled(level)) {
             return;
         }
         try {
-            RecordBuilder fields;
-            if (description_) {
-                description_->add(fields);
-            }
-            std::invoke(describe, fields);
-            fields.add(std::forward<Args>(arguments)...);
-            output->submit(category_, level, source, event, std::move(fields));
+            target.submit_described(level, source, event, describe,
+                                    std::forward<Args>(arguments)...);
         } catch (...) {
-            output->capture_failed(std::current_exception(), source);
+            target.capture_failed(std::current_exception(), source);
         }
     }
 
     void capture_failed(std::exception_ptr cause, std::source_location source) const noexcept {
-        const auto output = snapshot();
-        if (output) {
-            output->capture_failed(std::move(cause), source);
-        }
+        pinned_call().capture_failed(std::move(cause), source);
     }
 };
 } // namespace gyldan::log

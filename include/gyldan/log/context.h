@@ -5,6 +5,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "detail/call_target.h"
 #include "record_builder.h"
 
 namespace gyldan::log {
@@ -15,6 +16,18 @@ template <class Inner, class Owner, class Describe> class ContextLogger {
     Inner inner_;
     Owner owner_;
     Describe describe_;
+
+    using InnerRouteTag = detail::PinLogRoute<std::remove_cv_t<Inner>>;
+
+    friend auto pin_log_route(detail::PinLogRoute<ContextLogger>,
+                              const ContextLogger &logger) noexcept
+        requires requires { pin_log_route(InnerRouteTag{}, logger.inner_); }
+    {
+        auto target = pin_log_route(InnerRouteTag{}, logger.inner_);
+        return ContextLogger<decltype(target), const Owner *,
+                             std::reference_wrapper<const Describe>>{
+            std::move(target), std::addressof(logger.owner_), std::cref(logger.describe_)};
+    }
 
   public:
     static constexpr auto build_levels = Inner::build_levels;

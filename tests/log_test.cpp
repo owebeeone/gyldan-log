@@ -32,6 +32,28 @@ class ChannelProbe final : public gl::Destination {
         ++capture_failures;
     }
 };
+
+class CustomLogger : public gl::Channel {
+  public:
+    unsigned submissions = 0;
+    unsigned failures = 0;
+
+    CustomLogger() = default;
+    CustomLogger(const CustomLogger &) = delete;
+    CustomLogger &operator=(const CustomLogger &) = delete;
+
+    bool enabled(gl::Level) noexcept {
+        return true;
+    }
+
+    void submit(gl::Level, std::source_location, std::string_view) {
+        ++submissions;
+    }
+
+    void capture_failed(std::exception_ptr, std::source_location) noexcept {
+        ++failures;
+    }
+};
 } // namespace
 
 TEST(Channel, RetainedCategoriesObserveConnectionAndDisconnectionLazily) {
@@ -89,6 +111,84 @@ TEST(Channel, DescriptionFailureStaysWithOriginallySelectedDestination) {
         EXPECT_TRUE(original->observed.empty());
         EXPECT_TRUE(replacement->observed.empty());
     }
+}
+
+TEST(Channel, EventAndFieldExpressionFailuresStayWithOriginallySelectedDestination) {
+    for (const bool reconnect : {false, true}) {
+        for (const bool event_expression : {false, true}) {
+            SCOPED_TRACE(reconnect);
+            SCOPED_TRACE(event_expression);
+            auto root = gl::Channel::create();
+            auto original = std::make_shared<ChannelProbe>();
+            auto replacement = std::make_shared<ChannelProbe>();
+            root.connect(original);
+            auto logger = root.category("mapped");
+            auto throw_after_switching = [&]() -> std::string_view {
+                root.connect(reconnect ? replacement : nullptr);
+                throw std::runtime_error("argument failed");
+            };
+
+            if (event_expression) {
+                GYLDAN_LOG_ERROR(logger, throw_after_switching(), "value", 1);
+            } else {
+                GYLDAN_LOG_ERROR(logger, "failed", "value", throw_after_switching());
+            }
+
+            EXPECT_EQ(original->capture_failures, 1u);
+            EXPECT_EQ(replacement->capture_failures, 0u);
+            EXPECT_TRUE(original->observed.empty());
+            EXPECT_TRUE(replacement->observed.empty());
+        }
+    }
+}
+
+TEST(Channel, ComposedContextPinsRouteBeforeEvaluatingArguments) {
+    auto root = gl::Channel::create();
+    auto original = std::make_shared<ChannelProbe>();
+    auto replacement = std::make_shared<ChannelProbe>();
+    auto owner = std::make_shared<unsigned>(42);
+    root.connect(original);
+    unsigned described = 0;
+    auto inner = gl::with_context(root.category("mapped"), owner, [&](gl::RecordBuilder &fields) {
+        ++described;
+        fields.add("owner", *owner);
+    });
+    auto logger = gl::with_context(std::move(inner), owner,
+                                   [](gl::RecordBuilder &fields) { fields.add("outer", true); });
+    auto switch_route = [&]() -> unsigned {
+        root.connect(replacement);
+        return 7;
+    };
+    auto throw_after_switching = [&]() -> unsigned {
+        root.connect(original);
+        throw std::runtime_error("argument failed");
+    };
+
+    GYLDAN_LOG_ERROR(logger, "first", "value", switch_route());
+    EXPECT_EQ(original->observed, "mapped:first:42");
+    EXPECT_TRUE(replacement->observed.empty());
+    GYLDAN_LOG_ERROR(logger, "failed", "value", throw_after_switching());
+    EXPECT_EQ(described, 1u);
+    EXPECT_EQ(original->capture_failures, 0u);
+    EXPECT_EQ(replacement->capture_failures, 1u);
+    EXPECT_TRUE(replacement->observed.empty());
+}
+
+TEST(Macros, CustomNoncopyableLoggerKeepsTheExistingInterface) {
+    CustomLogger logger;
+    unsigned calls = 0;
+    auto select = [&]() -> CustomLogger & {
+        ++calls;
+        return logger;
+    };
+    auto fail = []() -> std::string_view { throw std::runtime_error("event failed"); };
+
+    GYLDAN_LOG_ERROR(select(), "success");
+    GYLDAN_LOG_ERROR(select(), fail());
+
+    EXPECT_EQ(calls, 2u);
+    EXPECT_EQ(logger.submissions, 1u);
+    EXPECT_EQ(logger.failures, 1u);
 }
 
 struct Probe {
